@@ -89,11 +89,68 @@ func (c *Client) Chat(ctx context.Context, messages []api.Message, opts *api.Opt
 	if err != nil {
 		return nil, fmt.Errorf("read response: %w", err)
 	}
+	// Some proxies (e.g. lane-based relays) answer a non-stream request with
+	// an SSE body regardless of the "stream" flag; consume it fully instead
+	// of failing JSON decoding (same fallback as anthropicmessages).
+	if sseLooksLike(raw) {
+		result, collectErr := c.collectStream(ctx, strings.NewReader(string(raw)), opts)
+		if collectErr != nil {
+			return nil, collectErr
+		}
+		api.LogUsage(ctx, c.cfg.Endpoint.Model, &result.Usage)
+		return result, nil
+	}
 	result, err := c.parseResponse(raw, opts)
 	if err != nil {
 		return nil, err
 	}
 	api.LogUsage(ctx, c.cfg.Endpoint.Model, &result.Usage)
+	return result, nil
+}
+
+// sseLooksLike reports whether a body is an SSE stream even when the proxy
+// mislabels the Content-Type.
+func sseLooksLike(raw []byte) bool {
+	s := strings.TrimSpace(string(raw))
+	return strings.HasPrefix(s, "data:") || strings.HasPrefix(s, "event:") ||
+		strings.HasPrefix(s, "id:") || strings.HasPrefix(s, ": ping") ||
+		strings.HasPrefix(s, "retry:")
+}
+
+// collectStream folds an SSE body into one ChatResponse (used when a proxy
+// answers a non-stream request with SSE).
+func (c *Client) collectStream(ctx context.Context, body io.Reader, opts *api.Options) (*types.ChatResponse, error) {
+	ch := make(chan types.StreamResponse, 64)
+	done := make(chan struct{})
+	go func() {
+		defer close(ch)
+		defer close(done)
+		c.processStream(ctx, body, ch, nil, opts)
+	}()
+	result := &types.ChatResponse{}
+	var content, reasoning strings.Builder
+	for chunk := range ch {
+		switch chunk.ResponseType {
+		case types.ResponseTypeError:
+			return nil, fmt.Errorf("%s", chunk.Content)
+		case types.ResponseTypeThinking:
+			reasoning.WriteString(chunk.Content)
+		case types.ResponseTypeAnswer:
+			content.WriteString(chunk.Content)
+			if len(chunk.ToolCalls) > 0 {
+				result.ToolCalls = chunk.ToolCalls
+			}
+			if chunk.Usage != nil {
+				result.Usage = *chunk.Usage
+			}
+			if chunk.FinishReason != "" {
+				result.FinishReason = chunk.FinishReason
+			}
+		}
+	}
+	<-done
+	result.Content = content.String()
+	result.ReasoningContent = reasoning.String()
 	return result, nil
 }
 
