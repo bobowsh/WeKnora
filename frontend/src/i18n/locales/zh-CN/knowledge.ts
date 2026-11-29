@@ -1366,6 +1366,30 @@ export default {
     }
   },
   knowledgeBase: {
+    // Entity-relationship graph view (LLM-extracted entities and relations).
+    // Distinct from wikiBrowser's page-link graph.
+    entityGraph: {
+      tabLabel: '知识图谱',
+      tabTip: '查看从文档中抽取的实体与关系',
+      searchPlaceholder: '按实体名检索（区分大小写子串匹配）',
+      query: '查询',
+      resetView: '重置视图',
+      defaultQuery: '质量',
+      needQuery: '请输入要检索的实体名',
+      noMatch: '没有匹配「{term}」的实体，换个关键词试试',
+      queryFailed: '图谱查询失败，请稍后重试',
+      loading: '正在查询图谱…',
+      emptyTitle: '暂无图谱数据',
+      emptyDesc: '该知识库尚未抽取到实体关系。请确认已在「知识库设置 → 知识图谱」启用并填写示例，且文档已完成处理后重试。',
+      entityCount: '实体 {n}',
+      relationCount: '关系 {n}',
+      truncated: '结果已截断：{reasons}',
+      attributes: '属性',
+      noAttributes: '该实体没有记录属性',
+      relatedRelations: '相关关系（{n}）',
+      noRelations: '该实体暂无可展示的关系',
+      sourceChunks: '来源片段',
+    },
     tagAddAction: '添加标签',
     documentCount: '{count} 个文档',
     filters: '筛选',

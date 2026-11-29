@@ -57,6 +57,7 @@ import { useUploadConfirmStore, type UploadConfirmResult } from '@/stores/upload
 import { useUploadTasksStore } from '@/stores/uploadTasks';
 import WikiBrowser from './wiki/WikiBrowser.vue';
 import ImageGallery from './gallery/ImageGallery.vue';
+import EntityGraphView from './entityGraph/EntityGraphView.vue';
 import { getWikiStats } from '@/api/wiki';
 import {
   isKnowledgeParseInFlight,
@@ -97,7 +98,11 @@ const kbLoading = ref(false);
 const docListLoading = ref(true);
 const isFAQ = computed(() => (kbInfo.value?.type || '') === 'faq');
 const isWiki = computed(() => !!kbInfo.value?.indexing_strategy?.wiki_enabled);
-const validTabs = ['documents', 'wiki', 'graph', 'gallery'] as const
+// Entity-relationship extraction is carried by indexing_strategy.graph_enabled,
+// with extract_config.enabled as the per-KB switch the settings modal writes.
+const isEntityGraphEnabled = computed(() =>
+  !!kbInfo.value?.indexing_strategy?.graph_enabled && !!kbInfo.value?.extract_config?.enabled)
+const validTabs = ['documents', 'wiki', 'graph', 'gallery', 'entity-graph'] as const
 type KbTab = typeof validTabs[number]
 const initTab = validTabs.includes(route.query.tab as any) ? (route.query.tab as KbTab) : 'documents'
 const activeKbTab = ref<KbTab>(initTab);
@@ -128,6 +133,15 @@ const kbViewTabs = computed(() => {
       { key: 'wiki', icon: 'book-open', label: 'Wiki', tip: indexing ? wikiIndexingTip.value : t(`${w}.tabWikiTip`), indexing },
       { key: 'graph', icon: 'relation', label: t(`${w}.tabGraph`), tip: indexing ? wikiIndexingTip.value : t(`${w}.tabGraphTip`), indexing },
     )
+  }
+  // Entity-relationship graph: the LLM-extracted entities/relations. This is a
+  // different view from the Wiki page-link graph above, so it gets its own tab
+  // and is shown whenever the KB has graph extraction enabled.
+  if (isEntityGraphEnabled.value) {
+    tabs.push({
+      key: 'entity-graph', icon: 'share', label: t('knowledgeBase.entityGraph.tabLabel'),
+      tip: t('knowledgeBase.entityGraph.tabTip'),
+    })
   }
   tabs.push({ key: 'gallery', icon: 'image', label: t(`${w}.tabGallery`), tip: t(`${w}.tabGalleryTip`) })
   return tabs
@@ -2545,9 +2559,14 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
       <!-- Image Gallery (4th tab) -->
       <ImageGallery v-if="activeKbTab === 'gallery' && kbId" :knowledge-base-id="kbId" :can-edit="canEdit" @open-source-doc="openSourceDoc" />
 
+      <!-- Entity-relationship graph (LLM-extracted entities & relations) -->
+      <div v-if="activeKbTab === 'entity-graph' && kbId" class="entity-graph-main-area">
+        <EntityGraphView :knowledge-base-id="kbId" />
+      </div>
+
       <!-- wiki/graph tabs only exist on wiki KBs; a stale tab (?tab= or one
            carried over from a previous KB) falls back to documents. -->
-      <template v-if="activeKbTab === 'documents' || (!isWiki && activeKbTab !== 'gallery')">
+      <template v-if="activeKbTab === 'documents' || (!isWiki && !['gallery', 'entity-graph'].includes(activeKbTab))">
         <div class="knowledge-main">
           <KbFolderTree v-if="showFolderTree && !folderTreeCollapsed" :tree="folderTree" :selected-path="selectedFolderPath"
             :loading="folderTreeLoading" :can-edit="canEdit" :root-label="kbInfo?.name"
@@ -2937,6 +2956,13 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
   flex: 1;
   min-height: 0;
   overflow: hidden;
+}
+
+.entity-graph-main-area {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
 }
 
 // Directory navigation and the document content share the available width.
