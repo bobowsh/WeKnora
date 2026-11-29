@@ -31,10 +31,10 @@
       <!-- Legend overlay: same chrome as the wiki graph -->
       <div v-if="graphReady || (!loading && graphData !== null)" class="eg-legend" :class="{ 'legend-shifted': drawerVisible }">
         <div class="legend-items">
-          <div v-for="rt in relationTypeList" :key="rt" class="legend-item clickable"
-            :class="{ disabled: !relationTypeFilter.has(rt) }" @click="toggleRelationType(rt)">
-            <span class="legend-dot" :style="{ background: colorFor(rt) }"></span>
-            {{ rt }}
+          <div v-for="tag in entityTypeList" :key="tag" class="legend-item clickable"
+            :class="{ disabled: entityTypeFilter.has(tag) }" @click="toggleEntityType(tag)">
+            <span class="legend-dot" :style="{ background: colorForType(tag) }"></span>
+            {{ tag }}
           </div>
         </div>
         <div class="legend-divider"></div>
@@ -52,6 +52,15 @@
             <span class="legend-action-icon"><t-icon :name="showArrows ? 'browse-off' : 'browse'" /></span>
             <span>{{ showArrows ? t('knowledgeBase.entityGraph.hideArrows') : t('knowledgeBase.entityGraph.showArrows') }}</span>
           </div>
+        </div>
+        <div class="eg-detail-control">
+          <div class="legend-detail-label">
+            <span>{{ t('knowledgeBase.entityGraph.graphDetailLevel') }}</span>
+            <span class="legend-detail-value">{{ graphDetailLabel }}</span>
+          </div>
+          <t-slider v-model="graphDetailLevel" :min="0" :max="GRAPH_DETAIL_MAX" :step="1"
+            :marks="graphDetailMarks" :label="graphDetailLabel" />
+          <div class="legend-detail-hint">{{ t('knowledgeBase.entityGraph.graphDetailHint') }}</div>
         </div>
         <div class="eg-status-card">
           <div class="status-card-header">
@@ -120,13 +129,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MessagePlugin } from 'tdesign-vue-next'
 import { searchEntityGraph, type EntityGraphResult, type EntityGraphEntity, type EntityGraphRelation } from '@/api/knowledge/entityGraph'
 import {
   buildGraphLayout, stepGraphLayout, graphNodeRadius, graphClusterOutline,
   graphLandmarkTitle, graphPointBounds, initialGraphViewport,
+  graphDetailSlugs, GRAPH_DETAIL_MAX,
   type ForceNode, type GraphLink, type GraphCluster, type LayoutPlacement, type GraphBounds,
 } from '../wiki/wikiGraphLayout'
 
@@ -142,32 +152,22 @@ const selectedEntity = ref<EntityGraphEntity | null>(null)
 const showArrows = ref(true)
 const showUnlinkedNodes = ref(true)
 
+// ─── Overview detail level (same slider as wiki graph) ───
+// 0 = landmarks only, 1/2 = within spanning-tree depth, MAX = everything.
+const graphDetailLevel = ref(GRAPH_DETAIL_MAX)
+const graphDetailMarks = computed<Record<number, string>>(() => ({
+  0: t('knowledgeBase.entityGraph.graphDetailOverview'),
+  1: t('knowledgeBase.entityGraph.graphDetailOneHop'),
+  2: t('knowledgeBase.entityGraph.graphDetailTwoHops'),
+  [GRAPH_DETAIL_MAX]: t('knowledgeBase.entityGraph.graphDetailAll'),
+}))
+const graphDetailLabel = computed(() => graphDetailMarks.value[graphDetailLevel.value])
+const graphDetailClusters = shallowRef<GraphCluster[]>([])
+const graphDetailPlacements = shallowRef(new Map<string, LayoutPlacement>())
+
 const entities = computed(() => result.value?.entities ?? [])
 const relations = computed(() => result.value?.relationships ?? [])
 const graphData = computed(() => result.value)
-
-// ─── Relation-type legend filter (server-side search is by name substring, so
-// type filtering happens client-side on the fetched slice) ───
-const relationTypeList = computed<string[]>(() => {
-  const set = new Set<string>()
-  for (const r of relations.value) set.add(r.type)
-  return [...set].sort()
-})
-const relationTypeFilter = ref<Set<string>>(new Set())
-
-function toggleRelationType(rt: string) {
-  const next = new Set(relationTypeFilter.value)
-  if (next.has(rt)) next.delete(rt)
-  else next.add(rt)
-  relationTypeFilter.value = next
-  graphHighlightSlug.value = null
-  if (selectedSlug.value) {
-    selectedEntity.value = null
-    drawerVisible.value = false
-    selectedSlug.value = null
-  }
-  renderGraph()
-}
 
 // ─── Unlinked-node toggle ───
 const unlinkedSlugs = computed(() => {
@@ -297,6 +297,38 @@ const graphEdgeColor = '#aeb5c0'
 const graphEdgeWidth = '0.8'
 const graphEdgeOpacity = '0.42'
 
+// Entity type = first attribute (the extraction tag, e.g. 产品型号 / 失效现象).
+// Colors follow the wiki type palette style: one hue per tag.
+const entityTypePalette = ['#0052d9', '#2ba471', '#e37318', '#0594fa', '#d54941', '#8c6ed4', '#0aa574', '#ed7b50', '#4f5ed7', '#c27fd0']
+const entityTypeColor = new Map<string, string>()
+function typeOf(e: EntityGraphEntity | undefined): string {
+  return e?.attributes?.[0] ?? '未分类'
+}
+function colorForType(tag: string): string {
+  let c = entityTypeColor.get(tag)
+  if (!c) {
+    c = entityTypePalette[entityTypeColor.size % entityTypePalette.length]
+    entityTypeColor.set(tag, c)
+  }
+  return c
+}
+// Ordered unique tag list for the legend, over the currently loaded entities.
+const entityTypeList = computed<string[]>(() => {
+  const set = new Set<string>()
+  for (const e of entities.value) set.add(typeOf(e))
+  return [...set]
+})
+const entityTypeFilter = ref<Set<string>>(new Set())
+
+function toggleEntityType(tag: string) {
+  const next = new Set(entityTypeFilter.value)
+  if (next.has(tag)) next.delete(tag)
+  else next.add(tag)
+  entityTypeFilter.value = next
+  graphHighlightSlug.value = null
+  renderGraph()
+}
+
 function colorFor(name: string) {
   let h = 0
   for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0
@@ -337,15 +369,19 @@ function renderGraph(opts: RenderGraphOpts = {}) {
     return
   }
 
-  // Client-side relation-type filter + unlinked-node toggle.
-  const typeFiltered = relationTypeFilter.value.size > 0 && relationTypeFilter.value.size < relationTypeList.value.length
-    ? relations.value.filter(r => relationTypeFilter.value.has(r.type))
+  // Client-side entity-type filter + unlinked-node toggle.
+  const typeFilteredRelations = entityTypeFilter.value.size > 0
+    ? relations.value.filter(r => {
+        const st = typeOf(entities.value.find(e => e.id === r.source_id))
+        const tt = typeOf(entities.value.find(e => e.id === r.target_id))
+        return !entityTypeFilter.value.has(st) && !entityTypeFilter.value.has(tt)
+      })
     : relations.value
   const showUnlinked = showUnlinkedNodes.value
   const keptIds = new Set<string>()
-  for (const r of typeFiltered) { keptIds.add(r.source_id); keptIds.add(r.target_id) }
+  for (const r of typeFilteredRelations) { keptIds.add(r.source_id); keptIds.add(r.target_id) }
   const visibleEntities = entities.value.filter(e => keptIds.has(e.id) || (showUnlinked && unlinkedSlugs.value.has(e.id)))
-  const visibleRelations = typeFiltered.filter(r => keptIds.has(r.source_id) && keptIds.has(r.target_id))
+  const visibleRelations = typeFilteredRelations.filter(r => keptIds.has(r.source_id) && keptIds.has(r.target_id))
 
   const width = container.clientWidth || 800
   const height = container.clientHeight || 600
@@ -388,7 +424,13 @@ function renderGraph(opts: RenderGraphOpts = {}) {
   const layoutEdges = visibleRelations.map(r => ({ source: r.source_id, target: r.target_id }))
   const layout = buildGraphLayout(layoutInput, layoutEdges, width, height, opts.preserveLayout ? priorCoords : undefined)
   graphLayout = layout
-  graphNodes = layoutInput.map(e => {
+  // Overview detail slider: draw only the level's slugs, same as wiki graph.
+  graphDetailClusters.value = layout.clusters
+  graphDetailPlacements.value = layout.placements
+  const visibleSlugs = graphDetailSlugs(layout.clusters, layout.placements, graphDetailLevel.value)
+  const renderInput = layoutInput.filter(e => visibleSlugs.has(e.slug))
+  const renderEdges = layoutEdges.filter(e => visibleSlugs.has(e.source) && visibleSlugs.has(e.target))
+  graphNodes = renderInput.map(e => {
     const p = layout.placements.get(e.slug)!
     const prior = priorCoords.get(e.slug)
     const node: GNode = {
@@ -400,7 +442,7 @@ function renderGraph(opts: RenderGraphOpts = {}) {
     }
     return node
   })
-  graphEdges = layoutEdges
+  graphEdges = renderEdges
 
   // Adjacency for highlight.
   const adjacency = new Map<string, Set<string>>()
@@ -586,7 +628,7 @@ function renderGraph(opts: RenderGraphOpts = {}) {
 
   // Nodes.
   const nodeColorById = new Map<string, string>()
-  for (const e of entities.value) nodeColorById.set(e.id, colorFor(e.name))
+  for (const e of entities.value) nodeColorById.set(e.id, colorForType(typeOf(e)))
   for (const n of graphNodes) {
     const g = document.createElementNS('http://www.w3.org/2000/svg', 'g')
     g.style.cursor = 'pointer'
@@ -701,6 +743,12 @@ function renderGraph(opts: RenderGraphOpts = {}) {
   graphReady.value = true
   if (selectedSlug.value && nodeMap.has(selectedSlug.value)) applyHighlight(selectedSlug.value)
   refreshGraphLabels()
+  // First render of a fresh query fits the whole graph, matching the wiki
+  // overview. Incremental re-renders (detail slider / preserveLayout) keep
+  // the user's current viewport.
+  if (!opts.preserveLayout && !previousViewport && graphNodes.length) {
+    void nextTick(() => fitGraphToView())
+  }
 }
 
 // ─── Edge positions ───
@@ -867,8 +915,10 @@ function setupPanZoom(svg: SVGSVGElement, rootG: SVGGElement, viewport?: { scale
       if (captionedSlugs.has(node.slug)) return []
       // Reveal names after a modest zoom from the overview. Screen-space
       // collision filtering below controls clutter, regardless of graph size.
-      const showDetail = scale >= 0.5 || (graphFocusedSlugs.has(node.slug) && scale >= 0.4)
-      const landmark = graphImportantSlugs.has(node.slug) && (groupLabels.length === 0 || scale >= 0.4)
+      // Entity graphs are sparser than wiki link graphs, so reveal names at a
+      // much smaller fit scale; collision filtering still hides overlaps.
+      const showDetail = scale >= 0.12 || (graphFocusedSlugs.has(node.slug) && scale >= 0.08)
+      const landmark = graphImportantSlugs.has(node.slug) && (groupLabels.length === 0 || scale >= 0.1)
       if (!required && !showDetail && !landmark) return []
       const halfWidth = node.labelWidth * 12 / 11 / 2 + 5
       const baseline = (node.y + graphNodeRadius(node.linkCount)) * scale + 16
@@ -1027,7 +1077,7 @@ function applyHighlight(
   }
   const colorOfEntity = (id: string) => {
     const e = entities.value.find(x => x.id === id)
-    return e ? colorFor(e.name) : '#0052d9'
+    return e ? colorForType(typeOf(e)) : '#0052d9'
   }
   for (const e of graphEdgeElsRef) {
     if (e.source === slug || e.target === slug || (hoverSlug && (e.source === hoverSlug || e.target === hoverSlug))) {
@@ -1140,16 +1190,13 @@ function openEntity(id: string) {
 }
 
 async function handleSearch() {
+  // An empty query is a valid whole-KB overview (backend returns every entity).
   const term = searchTerm.value.trim()
-  if (!term) {
-    MessagePlugin.warning(t('knowledgeBase.entityGraph.needQuery'))
-    return
-  }
   loading.value = true
   try {
     const data = await searchEntityGraph(props.knowledgeBaseId, term)
     result.value = data
-    relationTypeFilter.value = new Set()
+    entityTypeFilter.value = new Set()
     selectedSlug.value = null
     drawerVisible.value = false
     selectedEntity.value = null
@@ -1167,7 +1214,8 @@ async function handleSearch() {
 }
 
 onMounted(() => {
-  searchTerm.value = t('knowledgeBase.entityGraph.defaultQuery')
+  // Start with the full KB overview so the graph looks like the wiki graph.
+  searchTerm.value = ''
   handleSearch()
 })
 
@@ -1181,6 +1229,12 @@ watch(() => props.knowledgeBaseId, () => {
   graphNodes = []
   graphEdges = []
   if (searchTerm.value) handleSearch()
+})
+
+// Detail slider changes only the rendered slice; reuse the existing layout
+// coordinates by preserving them across the re-render.
+watch(graphDetailLevel, () => {
+  renderGraph({ preserveLayout: true })
 })
 
 // GNode[] extends GraphPoint so the shared wiki initialGraphViewport export
@@ -1448,6 +1502,47 @@ interface RenderGraphOpts { preserveLayout?: boolean }
   font: inherit;
   color: inherit;
   text-align: left;
+}
+.eg-detail-control {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+
+  .legend-detail-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: var(--app-text-xs);
+    line-height: 14px;
+    color: var(--td-text-color-secondary);
+  }
+
+  .legend-detail-value {
+    color: var(--td-text-color-primary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .legend-detail-hint {
+    font-size: var(--app-text-xs);
+    line-height: 16px;
+    color: var(--td-text-color-placeholder);
+  }
+
+  :deep(.t-slider) {
+    width: 100%;
+  }
+
+  :deep(.t-slider__container) {
+    margin-bottom: 24px;
+  }
+
+  :deep(.t-slider__mark-text) {
+    font-size: var(--app-text-xs);
+    color: var(--td-text-color-secondary);
+  }
 }
 .eg-status-card {
   display: flex;

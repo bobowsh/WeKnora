@@ -61,10 +61,14 @@ func (n *Neo4jRepository) SearchGraph(
 	}()
 	value, err := session.ExecuteRead(ctx, func(tx neo4j.ManagedTransaction) (any, error) {
 		out := &types.GraphSearchCandidates{Graph: &types.GraphData{}}
+		// An empty query means "show the whole KB graph": every entity is a
+		// seed. A non-empty query keeps the substring ranking. The frontend
+		// entity-graph view relies on the empty-query overview, and the
+		// probe limit still bounds the canvas for large KBs.
 		seedResult, err := tx.Run(ctx, `
 			MATCH (n:`+label+`)
-			WHERE n.name CONTAINS $query
-			WITH n ORDER BY CASE WHEN n.name = $query THEN 0 ELSE 1 END,
+			WHERE $query = '' OR n.name CONTAINS $query
+			WITH n ORDER BY CASE WHEN $query = '' THEN 0 WHEN n.name = $query THEN 1 ELSE 2 END,
 				size(n.name), n.name, n.kg, elementId(n)
 			LIMIT $probeLimit
 			RETURN `+graphSearchProjection("n")+` AS n`,

@@ -19,10 +19,11 @@ const (
 	GraphSearchTimeout           = 10 * time.Second
 )
 
-// GraphSearchRequest matches a case-sensitive entity-name substring. It does
-// not run a model, generate embeddings or change the regular retrieval pipeline.
+// GraphSearchRequest matches a case-sensitive entity-name substring. An empty
+// query is an explicit "whole KB graph" request and returns the overview.
+// It does not run a model, generate embeddings or change retrieval.
 type GraphSearchRequest struct {
-	Query           string `json:"query" binding:"required" minLength:"1" maxLength:"512"`
+	Query           string `json:"query" binding:"required" maxLength:"512"`
 	MaxNodes        int    `json:"max_nodes" minimum:"0" maximum:"100" default:"50"`
 	MaxRelations    int    `json:"max_relations" minimum:"0" maximum:"200" default:"100"`
 	MaxSourceChunks int    `json:"max_source_chunks" minimum:"0" maximum:"50" default:"20"`
@@ -31,7 +32,7 @@ type GraphSearchRequest struct {
 // Normalize validates both HTTP and direct service callers. Zero means default.
 func (r *GraphSearchRequest) Normalize() error {
 	r.Query = strings.TrimSpace(r.Query)
-	if r.Query == "" || !utf8.ValidString(r.Query) || utf8.RuneCountInString(r.Query) > GraphSearchMaxNameRunes {
+	if utf8.RuneCountInString(r.Query) > GraphSearchMaxNameRunes {
 		return fmt.Errorf("query must contain 1 to %d characters", GraphSearchMaxNameRunes)
 	}
 	for _, limit := range []struct {
